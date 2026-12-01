@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>F.O.R.S（FM-7）再現</title>
+<style>
+:root{ --panel:#0a0a18; --line:#e8e8f0;}
+*{ box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+html,body{ margin:0; padding:0; background:#05050c; color:#e8e8f0;
+font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;}
+#wrap{ max-width:640px; margin:0 auto; padding:8px 8px 20px;}
+#fieldBox{ border:2px solid var(--line); line-height:0; background:#000;}
+canvas{ width:100%; height:auto; image-rendering:pixelated; display:block;}
+#titlePanel{ display:flex; gap:8px; margin-top:12px; align-items:stretch;}
+#nameInput{ flex:1; background:#1c1c38; color:#e8e8f0; border:2px solid #55557a;
+border-radius:10px; font-size:17px; padding:10px; min-width:0; letter-spacing:2px;}
+#controls{ display:flex; justify-content:space-between; align-items:stretch; margin-top:12px; gap:8px; flex-wrap:wrap;}
+.padGroup{ display:flex; gap:8px; align-items:stretch; flex-wrap:wrap;}
+@media (max-width:480px){ .ctlBtn{ min-width:56px; font-size:14px; padding:8px 6px;} }
+.ctlBtn{
+background:#1c1c38; color:#e8e8f0; border:2px solid #55557a; border-radius:10px;
+font-size:15px; touch-action:none; user-select:none; -webkit-user-select:none;
+padding:10px 8px; min-width:64px; min-height:64px;}
+.ctlBtn:active{ background:#3a3a6e;}
+#btnKick{ background:#4a1c1c; border-color:#8a5555;}
+#btnKick:active{ background:#6e3a3a;}
+.subBtn{
+background:#1c1c38; color:#e8e8f0; border:2px solid #55557a; border-radius:10px;
+font-size:13px; touch-action:none; user-select:none; -webkit-user-select:none; padding:8px 10px;}
+.subBtn:active{ background:#3a3a6e;}
+#subBtns{ display:flex; flex-direction:column; gap:8px;}
+.note{ font-size:11px; color:#8888aa; margin-top:14px; line-height:1.6;}
+</style>
+</head>
+<body>
+<div id="wrap">
+<div id="fieldBox"><canvas id="game" width="1280" height="1120"></canvas></div>
+<div id="titlePanel">
+<input id="nameInput" maxlength="5" autocomplete="off" placeholder="リングネーム（5文字）">
+<button class="ctlBtn" id="startBtn">対戦開始</button>
+<button class="ctlBtn" id="continueBtn">つづきから</button>
+</div>
+<div id="controls">
+<div class="padGroup">
+<button class="ctlBtn" id="btnArm">腕上下<br><span style="font-size:11px">[1]</span></button>
+<button class="ctlBtn" id="btnPunch">パンチ<br><span style="font-size:11px">[X]</span></button>
+<button class="ctlBtn" id="btnKick">キック<br><span style="font-size:11px">[Z]</span></button>
+<button class="ctlBtn" id="btnSway">スウェー<br><span style="font-size:11px">[2]</span></button>
+</div>
+<div class="padGroup">
+<div id="subBtns">
+<button class="subBtn" id="seBtn">音: ON</button>
+<button class="subBtn" id="extBtn">拡張: OFF</button>
+<button class="subBtn" id="speedBtn" style="display:none">速度: 原作速さ ×1</button>
+</div>
+<button class="ctlBtn" id="btnRet">RET<br><span style="font-size:11px">[Enter]</span></button>
+</div>
+</div>
+<div class="note">原作：気狂いピエロ「F.O.R.S」マイコンBASICマガジン1989年7月号（FM-7/77シリーズ・F-BASIC V3.0用）／ パンチ（−1）は自分の腕の上下が敵とズレているときだけ命中、キック（−3）はスウェーでしか避けられません。敵5体（HAL-5 / GONTA / ASALT / SCARL / DIABO）を倒すとエンディング。／ 対戦途中のセーブはありません。レベルクリア時点の進行（リングネームと次のレベル）だけが自動保存され、タイトル画面の「つづきから」で再開できます（対戦中に閉じた場合はそのレベルの開始時点から）。／ 原作バグ修正トグルは今回は設けていません（理由はソース内コメント参照）。／ 「拡張」ONで、ロボットを細めに描くスリム表示と速度変更（ゆっくり ×1.8／かなりゆっくり ×3）が使えます（既定は原作モード＝拡張OFF）。</div>
+</div>
+
+<script>
+"use strict";
+/* ================================================================
+F.O.R.S (FM-7/77, F-BASIC V3.0, ベーマガ1989年7月号, 気狂いピエロ) 再現
+仕様の出典: FINDINGS_phase3.md (リスト1000〜2480行の解読結果)
+絵はすべて DATA 2360〜2450行の復号パターン (decoded_patterns.json) を
+「コード列 + PUT@矩形」単位で描く。スプライト画像には焼いていない。
+
+画面構成 (恒常基準): 原作グラフィック領域 640×200 を縦2倍に引き伸ばし
+640×400 とし、下部に情報パネル 160 を足した論理 640×560 の縦長構成。
+内部バッファは原作ドット座標 640×200 で保持し、render() で引き伸ばす。
+PUT@ の文字座標は 1セル = 横16ドット × 縦8ドット (Phase 3 プレビューと
+同じ換算。写真実測で 63/63 セル一致が確認されている)。
+
+待ち時間の ms 換算 (FINDINGS §15-5: 相対比を保つ。絶対値の正解はない):
+FOR 1回 = 0.12ms と置く (実装側の選択)。
+  FOR 1500-L*300 (1150, メイン待ち): L1=144ms L2=108 L3=72 L4=36 L5=0
+  FOR 300  (パンチ後・敵キック/スウェー開始) = 36ms
+  FOR 1000 (キック命中リアクション 1490)    = 120ms
+  FOR 2000 (開始ブザー前後・終了時)          = 240ms (演出上の目安としてのみ使用)
+  FOR 100×2×G (1770 ゆらし)                  = 24*G ms をステップ待ちに加算
+ステップは「メイン待ち + その周に発生した内部待ち」の間隔で進む。
+
+バグ修正トグルについて (今回は設けない):
+FINDINGS に明確な原作バグの指定がないため。個別の判断:
+- 1170行の検索文字列の冗長文字 (§13/§16-3): 動作影響ゼロのため原作どおり。
+- 1990/2000/2060行の名前テーブル書き換え (§9/§15-9): 原作どおり実装する
+  (セッション内の G.names に対して実行。表示に使うのは現レベルの
+  スロットのみだが、書き換え自体は原作の癖として残す)。
+- G3 の未定義セル (§15-3/§16-8): 空白が安全側の既定として空白で描く。
+- グリフ 0xFE の形状 (§16-1): 「右端1列欠け」は推定。ここでは Phase 3
+  プレビューと同じく実測輝度比 89% のグレーで描き、形状は主張しない。
+
+拡張モード (検収フィードバック対応で追加。既定 OFF = 原作モード):
+- スリム描画: ロボットの PUT@ 描画だけを、固定中心 (自機=文字座標15.5,
+  敵=25.5) 基準で横 SLIM_X 倍に圧縮し、各セルを SLIM_FILL の大きさで
+  描いてセル間に隙間を作る。パターンデータ (コード列) は変更しない。
+  描画はセルグリッド (下記) からの全再描画で行う: 初期の実装は PUT@ を
+  スリム座標で直接描き eraseChars は原作座標で消していたため、圧縮で
+  移動したブロックが消去矩形の外に残り、動作のたびに残像が蓄積した
+  (検収で指摘)。グリッド方式では消去も描画も同じ論理セルを介するため
+  残像は原理的に発生しない。原作モード (OFF) の描画経路は不変。
+- 速度: 待ち時間の換算 forMs() に倍率 (×1 / ×1.8 / ×3) を一律適用する。
+  敵AIの確率・命中判定などのロジックには一切触れない (変えるのは時間だけ)。
+- 設定 (ON/OFF と速度) は localStorage の別キー fors_ext に保存する。
+================================================================ */
+
+/* ---------- 復号パターン (DATA 2360〜2450, decoded_patterns.json と同一) ----------
+各パターン 49ワード = 98コード (上位バイト先行)。コードは 0x20=空白(透過),
+0x87=全面ブロック, 0xFE=約89%ブロック の3種のみ。
+配列添字49のワードは原作でも書かれず 0 のままなので、末尾に 0,0 を足して
+100コードとして扱う (PUT@ が読む範囲)。 */
+const PAT_SRC = {
+G1:[32,32,135,254,32,32,135,32,32,32,254,32,32,135,135,254,32,135,254,32,32,32,135,254,135,254,32,32,32,32,135,135,254,32,32,32,135,32,32,32,32,32,135,135,254,32,135,254,32,135,32,32,32,135,254,32,135,135,32,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+G2:[32,32,135,254,32,32,32,32,32,135,254,32,32,32,135,254,32,135,254,32,135,32,135,32,135,254,32,135,32,32,135,135,254,32,32,32,135,32,32,32,32,32,135,135,254,32,135,254,32,135,32,32,32,135,254,32,135,135,32,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+G3:[135,254,32,32,32,32,32,32,32,254,254,135,254,32,32,32,135,32,32,135,254,32,32,32,135,135,254,32,32,135,254,32,32,135,135,135,135,32,32,135,254,32,32,32,135,254,32,135,135,135,254,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,135,254,32,32,32,254,135,32,32,32,135,254,32,32,32,32,254,135,32,32,32,135,254,32,32,32,254,135,32],
+G4:[32,32,32,32,135,254,32,32,135,254,32,32,32,32,135,254,135,254,32,32,32,135,254,135,135,135,254,32,32,32,135,32,135,135,135,254,32,32,32,32,32,32,135,135,254,32,32,32,32,32,32,135,32,32,32,32,32,32,32,32,135,135,254,32,135,254,32,32,32,32,135,32,32,32,135,254,32,32,32,32,135,135,32,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32],
+G5:[32,32,32,32,135,254,32,32,32,32,32,32,32,32,135,254,32,32,32,32,32,135,254,135,135,135,254,32,32,32,135,32,135,135,135,254,135,135,135,254,32,32,135,135,254,32,32,32,32,32,32,135,32,32,32,32,32,32,32,32,135,135,254,32,135,254,32,32,32,32,135,32,32,32,135,254,32,32,32,32,135,135,32,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32],
+G6:[32,32,135,254,32,32,32,32,32,32,32,135,254,32,32,32,32,32,135,254,32,135,254,32,32,32,32,32,135,254,32,254,32,135,32,32,32,32,135,135,135,254,32,32,32,32,135,32,32,32,32,32,32,32,32,135,135,254,32,32,135,254,32,32,32,135,32,32,32,135,254,32,32,32,135,135,32,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+G7:[32,32,32,32,32,32,32,32,32,135,254,32,32,32,32,32,135,254,32,32,32,135,254,32,135,254,32,32,32,135,254,32,254,32,135,32,32,135,135,254,32,32,32,135,32,32,32,32,32,32,135,254,32,135,135,254,135,135,254,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+G8:[32,32,32,135,254,32,32,32,32,32,135,254,32,32,32,135,254,32,135,254,32,32,32,135,254,32,254,135,32,32,32,135,135,254,32,32,32,135,32,32,32,32,32,135,135,254,32,254,32,32,135,254,32,32,135,254,32,32,32,32,32,135,254,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+H1:[135,32,32,254,135,32,32,135,32,32,254,32,32,32,32,32,254,135,32,254,135,32,32,254,135,254,135,32,32,32,254,135,135,32,32,32,32,32,32,32,135,32,32,254,135,32,254,135,135,32,254,135,32,32,32,135,254,135,32,32,32,135,135,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+H2:[32,32,32,254,135,32,32,32,32,32,254,135,32,32,135,32,254,135,32,254,135,135,32,254,135,32,135,32,32,32,254,135,135,32,32,32,32,32,32,32,135,32,32,254,135,32,254,135,135,32,254,135,32,32,32,135,254,135,32,32,32,135,135,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+H3:[254,135,32,32,32,32,32,32,32,254,135,32,254,135,32,32,135,32,32,32,254,135,32,32,254,135,32,32,254,135,135,32,32,32,32,32,254,135,32,32,135,135,135,135,32,32,32,32,254,135,135,135,32,254,135,32,32,32,32,32,32,32,32,32,32,32,135,254,32,32,32,32,254,135,32,32,32,135,254,32,32,32,32,32,254,135,32,32,32,135,254,32,32,32,32,254,135,32],
+H4:[254,135,32,32,254,135,32,32,32,32,32,32,254,135,254,135,32,32,32,32,32,32,32,254,135,135,135,254,135,32,32,32,32,32,254,135,135,135,32,135,32,32,32,32,32,254,135,135,32,32,32,32,32,32,32,32,32,32,135,32,32,32,32,32,254,135,32,254,135,135,32,32,32,32,254,135,32,32,32,135,32,32,32,254,135,32,32,32,135,135,32,32,32,32,32,32,32,32],
+H5:[32,32,32,32,254,135,32,32,32,32,32,32,32,32,254,135,32,32,32,32,32,32,32,254,135,135,135,254,135,32,254,135,135,135,254,135,135,135,32,135,32,32,32,32,32,254,135,135,32,32,32,32,32,32,32,32,32,32,135,32,32,32,32,32,254,135,32,254,135,135,32,32,32,32,254,135,32,32,32,135,32,32,32,254,135,32,32,32,135,135,32,32,32,32,32,32,32,32],
+H6:[32,32,32,32,32,254,135,32,32,32,32,32,32,32,254,135,32,32,32,32,32,32,254,135,32,254,135,32,32,135,32,254,32,254,135,32,32,32,32,254,135,135,135,32,32,32,32,32,32,32,32,32,135,32,32,254,135,32,32,254,135,135,32,32,254,135,32,32,32,135,32,32,254,135,32,32,32,135,135,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+H7:[32,32,32,32,32,32,32,32,32,32,254,135,32,32,32,32,32,254,135,32,32,32,32,254,135,32,254,135,135,32,254,32,254,135,32,32,32,254,135,135,32,32,32,32,32,32,32,135,32,254,135,135,32,254,135,32,254,135,32,32,254,135,135,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32],
+H8:[32,32,254,135,32,32,32,32,32,254,135,32,32,32,32,254,135,32,254,135,32,135,254,32,254,135,32,32,32,254,135,135,32,32,32,32,32,32,32,135,32,32,32,254,32,254,135,135,32,254,135,32,32,254,135,32,254,135,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32]
+};
+const PAT = {};
+for (const k of Object.keys(PAT_SRC)) PAT[k] = PAT_SRC[k].concat([0, 0]);
+
+/* FM-7標準パレット (0=黒,1=青,2=赤,3=紫,4=緑,5=水色,6=黄,7=白)。
+   PUT@ の描画色は §16-7 未確定のため、Phase 3 プレビューと同じ配色
+   (ロボット=白, ヘッダ線=青1, ゲージ=赤2, 文字=白7) を採用する。 */
+const PAL = ["#000000", "#3c3cff", "#ff3c3c", "#ff3cff", "#3cff3c", "#3cffff", "#ffff3c", "#ffffff"];
+const GLYPH_FULL = "#ffffff";        /* 0x87 全面ブロック */
+const GLYPH_FE = "#e3e3e3";          /* 0xFE 実測輝度比 89% (形状は推定のため主張しない) */
+const ENEMY_NAMES = ["HAL-5", "GONTA", "ASALT", "SCARL", "DIABO"]; /* 2480行 */
+
+/* ---------- ゲーム状態 (§5 の状態機械) ---------- */
+const G = {
+  state: "title", /* title | battle | clear | over | ending */
+  L: 1, P: 10, PH: 10,
+  PO: 0, POH: 0,   /* 0=静止, 3→2→1=キック進行, 4=スウェー */
+  BE: 1, BEH: 1,   /* 腕: 1=下, -1=上 */
+  name: "", nameInput: "",
+  names: ENEMY_NAMES.slice(), /* N$() のセッション内コピー (2240で1回だけ読む原作どおり) */
+  pendingKey: "",  /* INKEY$ 相当: ステップごとに最大1入力 */
+  phaseB: null,    /* フェーズB待ち: "punchMe" | "punchEn" | "kickHit" */
+  waitMs: 0,       /* その周の待ち合計 (UI のステップ間隔) */
+  stepCount: 0,
+  fx: [],          /* UI へ渡す音・ゆらしイベント */
+  rng: null,       /* テスト用に差し替え可能 */
+  save: null,
+};
+function rnd(){ return G.rng ? G.rng() : Math.random(); }
+function enemyName(){ return G.names[G.L - 1]; }
+
+/* ---------- 拡張モード設定 (進行セーブとは別キー) ---------- */
+const EXT_KEY = "fors_ext";
+const EXT = { on: false, speed: 1 }; /* speed は 1 / 1.8 / 3 のいずれか */
+const SPEEDS = [1, 1.8, 3];
+function loadExt(){
+  try {
+    const s = JSON.parse(localStorage.getItem(EXT_KEY) || "null");
+    if (s && typeof s.on === "boolean" && SPEEDS.includes(s.speed)){ EXT.on = s.on; EXT.speed = s.speed; }
+  } catch (e) {}
+}
+function saveExt(){
+  try { localStorage.setItem(EXT_KEY, JSON.stringify(EXT)); } catch (e) {}
+}
+loadExt();
+function speedMul(){ return EXT.on ? EXT.speed : 1; } /* OFF時は常に ×1 */
+
+/* ---------- 待ち時間換算 (§15-5) ---------- */
+const WAIT_UNIT_MS = 0.12;
+function forMs(n){ return Math.round(n * WAIT_UNIT_MS * speedMul()); }
+function mainWaitMs(L){ return Math.max(0, forMs(1500 - L * 300)); }
+
+/* ---------- 敵AIのしきい値 (1220〜1280, 印字どおり) ---------- */
+function aiKickThresh(L, PO){ return .05 + .2 * L * PO + L * .02; }        /* 1220 */
+function aiSwayThresh(PO){ return .1 * -(PO - 1); }                        /* 1230 */
+function aiArmThresh(L, BE, BEH){ return .5 + .1 * Math.abs(BE - BEH) - L * .05; } /* 1240 */
+function aiPunchThresh(L, BE, BEH, PO){ return .5 + .1 * Math.abs(BE - BEH) * L + PO * .3; } /* 1250 */
+function reactThresh(L){ return .6 + .1 * L; }                             /* 1270/1280 */
+
+/* ---------- セーブ (レベルクリア時点の進行のみ) ---------- */
+const SAVE_KEY = "fors_save";
+function loadSave(){
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY) || "null");
+    if (s && typeof s.name === "string" && s.nextLevel >= 2 && s.nextLevel <= 5) G.save = s;
+  } catch (e) { G.save = null; }
+}
+function saveProgress(){
+  G.save = { name: G.name, nextLevel: G.L };
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(G.save)); } catch (e) {}
+}
+function clearSave(){
+  G.save = null;
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+}
+loadSave();
+
+/* ---------- ロボットゾーンのセルグリッド (拡張スリム描画の状態モデル) ----------
+   PUT@ と eraseChars の論理結果をセル単位で保持する (両モードで常時更新し、
+   原作モードの表示には使わない)。セル値は「最後に書かれたコード」で、
+   空白コードの書き込みはセルを空にする (不透明な合成として扱う)。
+   部分再描画の合成が基本ポーズ全体と一致することはパターンデータの性質
+   (パンチ模様の下半分が基本ポーズの下半分とコード列レベルで一致する等)
+   に依存し、その性質は test_smoke.js で機械検証している。
+   side は最後にそのセルを書いたパターンの向き (G/H) で、スリム圧縮の
+   中心 (自機15.5/敵25.5) の選択に使う。 */
+const GRID_W = 40, GRID_H = 25;
+const ZONE_CX1 = 10, ZONE_CX2 = 30, ZONE_CY1 = 9, ZONE_CY2 = 18;
+let cellGrid = null; /* {code, side} | null の配列 (GRID_W*GRID_H) */
+function resetCellGrid(){ cellGrid = new Array(GRID_W * GRID_H).fill(null); }
+resetCellGrid();
+function gridSet(cx, cy, code, side){
+  if (cx < 0 || cx >= GRID_W || cy < 0 || cy >= GRID_H) return;
+  cellGrid[cy * GRID_W + cx] = code ? { code: code, side: side } : null;
+}
+function gridGet(cx, cy){ return cellGrid[cy * GRID_W + cx]; }
+/* スリム時の1セルの描画矩形 (従来の putPattern 内スリム変換と同一式) */
+function slimCellRect(cx, cy, side){
+  const centerPx = (side === "G" ? 15.5 : 25.5) * 16;
+  const dw = 16 * SLIM_X * SLIM_FILL, dh = 8 * SLIM_FILL;
+  const slotCx = (cx + 0.5) * 16;
+  return [centerPx + (slotCx - centerPx) * SLIM_X - dw / 2, cy * 8 + (8 - dh) / 2, dw, dh];
+}
+/* ロボットゾーンをグリッドから全再描画する (拡張ON用)。
+   消去範囲は両中心でのスリムフットプリントの和集合 (x 184..472, y 72..152)。
+   clearRect が無い環境 (テストスタブ等) では消去を省略する (実ブラウザには
+   必ず存在し、透明部は表示時に黒地へ合成されるため見た目は黒で一致する)。 */
+function redrawZoneSlim(){
+  if (btx.clearRect) btx.clearRect(184, ZONE_CY1 * 8, 288, (ZONE_CY2 - ZONE_CY1 + 1) * 8);
+  for (let cy = ZONE_CY1; cy <= ZONE_CY2; cy++) for (let cx = ZONE_CX1; cx <= ZONE_CX2; cx++){
+    const cell = gridGet(cx, cy);
+    if (!cell) continue;
+    const r = slimCellRect(cx, cy, cell.side);
+    btx.fillStyle = cell.code === 0x87 ? GLYPH_FULL : GLYPH_FE;
+    btx.fillRect(r[0], r[1], r[2], r[3]);
+  }
+}
+/* ロボットゾーンをグリッドから原作座標で全再描画する (拡張OFFへ戻す時の
+   遷移用。通常の原作モード描画経路では使わない)。 */
+function redrawZoneFat(){
+  btx.fillStyle = "#000000";
+  btx.fillRect(ZONE_CX1 * 16, ZONE_CY1 * 8, (ZONE_CX2 - ZONE_CX1 + 1) * 16, (ZONE_CY2 - ZONE_CY1 + 1) * 8);
+  for (let cy = ZONE_CY1; cy <= ZONE_CY2; cy++) for (let cx = ZONE_CX1; cx <= ZONE_CX2; cx++){
+    const cell = gridGet(cx, cy);
+    if (!cell) continue;
+    btx.fillStyle = cell.code === 0x87 ? GLYPH_FULL : GLYPH_FE;
+    btx.fillRect(cx * 16, cy * 8, 16, 8);
+  }
+}
+function refreshRobotZone(){ ensureBuf(); if (EXT.on) redrawZoneSlim(); else redrawZoneFat(); }
+
+/* ---------- バッファ描画 (原作ドット座標 640×200) ---------- */
+let buf = null, btx = null;
+function ensureBuf(){
+  if (buf) return;
+  buf = document.createElement("canvas");
+  buf.width = 640; buf.height = 200;
+  btx = buf.getContext("2d");
+  clsBuf();
+}
+function clsBuf(){ resetCellGrid(); btx.fillStyle = "#000000"; btx.fillRect(0, 0, 640, 200); }
+function fillDots(x1, y1, x2, y2, color){
+  btx.fillStyle = PAL[color];
+  btx.fillRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1);
+}
+/* SYMBOL 相当: (x,y) ドット座標, 横倍率 magX (1文字=8*magX ドット), 縦 magY。
+   dbl=true で 2090 サブルーチンどおり x と x+2 の二重描き。
+   文字の字形自体は端末フォントで近似する (Phase 3 プレビューも schematic)。 */
+function drawSymbol(x, y, str, magX, magY, color, dbl){
+  btx.fillStyle = PAL[color];
+  btx.font = "bold " + (8 * magY * (magX >= 4 ? 2 : 1)) + "px 'Courier New', monospace";
+  btx.textBaseline = "top";
+  const adv = 8 * magX;
+  for (let i = 0; i < str.length; i++){
+    btx.fillText(str[i], x + i * adv, y);
+    if (dbl) btx.fillText(str[i], x + i * adv + 2, y);
+  }
+}
+/* PUT@ 書式1: コード列を矩形幅で折り返して流し込む (§10/§15-1)。
+   矩形を超えるコードは切り捨て、コードが尽きたセルは空白
+   (G3 の未定義セル, §15-3)。
+   putPattern が描くのはロボット (G1-G8/H1-H8) のみで、テキスト・ゲージ・
+   枠は別の経路で描くため、拡張モードのスリム変換はここだけに効く。
+   描画はまずセルグリッドへ反映し (両モード共通)、表示はモードで分ける:
+   - 原作モード (拡張OFF): 空白コード (0x20 と 0) を透過として従来どおり
+     直接描く (§15-2。この経路は検収確定済みで変更しない)。
+   - 拡張モード (ON): グリッドからロボットゾーンを全再描画する。
+     グリッド上では空白の書き込みがセルを空にするため、部分再描画の
+     合成結果は基本ポーズと一致し、残像が蓄積しない。 */
+/* 拡張モードのスリム描画パラメータ (描画変換のみ。パターンデータは不変):
+   SLIM_X = 横圧縮率、SLIM_FILL = セルの描画率 (残りは隙間)。
+   圧縮中心は部分再描画でも位置がズレないよう矩形ごとではなく固定:
+   自機 (G*) = 文字座標 15.5、敵 (H*) = 25.5 (各ロボットの基本矩形の中心)。 */
+const SLIM_X = 0.72;
+const SLIM_FILL = 0.88;
+function putPattern(name, cx1, cy1, cx2, cy2){
+  const codes = PAT[name], w = cx2 - cx1 + 1, h = cy2 - cy1 + 1;
+  for (let idx = 0; idx < w * h; idx++){
+    const code = idx < codes.length ? codes[idx] : 0;
+    const col = idx % w, row = Math.floor(idx / w);
+    gridSet(cx1 + col, cy1 + row, (code === 0x20 || code === 0) ? 0 : code, name[0]);
+  }
+  if (EXT.on){ redrawZoneSlim(); return; }
+  for (let idx = 0; idx < w * h; idx++){
+    const code = idx < codes.length ? codes[idx] : 0;
+    if (code === 0x20 || code === 0) continue;
+    const col = idx % w, row = Math.floor(idx / w);
+    btx.fillStyle = code === 0x87 ? GLYPH_FULL : GLYPH_FE;
+    btx.fillRect((cx1 + col) * 16, (cy1 + row) * 8, 16, 8);
+  }
+}
+/* LINE (x1,y1)-(x2,y2)," ",,BF 相当: 文字座標の矩形消去 */
+function eraseChars(cx1, cy1, cx2, cy2){
+  for (let cy = cy1; cy <= cy2; cy++) for (let cx = cx1; cx <= cx2; cx++) gridSet(cx, cy, 0, null);
+  if (EXT.on){ redrawZoneSlim(); return; }
+  btx.fillStyle = "#000000";
+  btx.fillRect(cx1 * 16, cy1 * 8, (cx2 - cx1 + 1) * 16, (cy2 - cy1 + 1) * 8);
+}
+/* パワーゲージ (1100行の文字列を X76 Y160 C2 で描く) */
+const GAUGE_STR = "▮".repeat(10) + " : power : " + "▮".repeat(10);
+function drawGauge(){
+  const x0 = 76, y0 = 160;
+  btx.fillStyle = PAL[2];
+  btx.font = "bold 8px 'Courier New', monospace";
+  btx.textBaseline = "top";
+  for (let i = 0; i < GAUGE_STR.length; i++){
+    const ch = GAUGE_STR[i];
+    if (ch === "▮") btx.fillRect(x0 + i * 16 + 1, y0, 14, 8);
+    else btx.fillText(ch, x0 + i * 16, y0);
+  }
+}
+/* ゲージ消去は 1870/1880 の座標そのまま (矩形は角の順序によらず張る)。
+   §16-6: ▮グリフ実幅との厳密対応は未検証のため、座標は印字どおり使う。 */
+function eraseGaugeMe(){ /* 1870: LINE(238,160)-(76+P*16,168),PSET,0,BF */
+  const x1 = 238, x2 = 76 + G.P * 16;
+  btx.fillStyle = "#000000";
+  btx.fillRect(Math.min(x1, x2), 160, Math.abs(x2 - x1) + 1, 9);
+}
+function eraseGaugeEn(){ /* 1880: LINE(428,160)-(584-PH*16,168),PSET,0,BF */
+  const x1 = 428, x2 = 584 - G.PH * 16;
+  btx.fillStyle = "#000000";
+  btx.fillRect(Math.min(x1, x2), 160, Math.abs(x2 - x1) + 1, 9);
+}
+
+/* ---------- 効果 (1770/1850) ---------- */
+function hitFx(g){ /* 1770: 命中音 + ゆらし G 回 */
+  G.fx.push({ type: "hit", g: g });
+  G.waitMs += forMs(200 * g);
+}
+function whiffFx(){ G.fx.push({ type: "whiff" }); } /* 1850: 空振り音 */
+
+/* ---------- 自分の行動 (1570〜1760) ---------- */
+function drawArmMe(bottom){ putPattern(G.BE === -1 ? "G1" : "G2", 12, 9, 18, bottom); }
+function doArmMe(){ /* 1590-1620: 腕上下 */
+  G.BE = -G.BE;
+  drawArmMe(12);
+}
+function doPunchMe(){ /* 1630-1680: パンチ (フェーズA: 描画+命中判定+fx)
+  原作では PUT@ が即座に画面へ出て FOR 300 の間パンチポーズが見える。
+  腕消去と腕ポーズ再描画 (後半) を同一ステップで実行すると render に
+  一度も現れないため、後半は次のステップのフェーズBへ分ける (doPhaseB)。 */
+  putPattern(G.BE === -1 ? "G4" : "G5", 12, 9, 21, 17);
+  if (G.BE !== G.BEH && G.POH < 2){ G.PH -= 1; eraseGaugeEn(); hitFx(2); }
+  else whiffFx();
+  G.waitMs += forMs(300);
+  G.phaseB = "punchMe";
+}
+
+/* ---------- 敵の行動 (1290〜1480) ---------- */
+function drawArmEnFull(){ putPattern(G.BEH === -1 ? "H1" : "H2", 22, 9, 28, 17); }
+function enemyArmToggle(){ /* 1290-1320 */
+  G.BEH = -G.BEH;
+  putPattern(G.BEH === -1 ? "H1" : "H2", 22, 9, 28, 12);
+}
+function enemyPunch(){ /* 1330-1380: 敵パンチ (フェーズA: 描画+命中判定+fx)
+  自分パンチと同じく、腕消去と再描画 (後半) はフェーズBへ分ける (doPhaseB)。 */
+  putPattern(G.BEH === -1 ? "H4" : "H5", 19, 9, 28, 12);
+  if (G.BE !== G.BEH && G.PO < 2){ G.P -= 1; eraseGaugeMe(); hitFx(2); }
+  else whiffFx();
+  G.waitMs += forMs(300);
+  G.phaseB = "punchEn";
+}
+function enemySwayStart(){ /* 1390 */
+  G.POH = 4; putPattern("H6", 22, 9, 30, 17); G.waitMs += forMs(300);
+}
+function enemyKickStart(){ /* 1400 */
+  G.POH = 3; putPattern("H8", 22, 9, 28, 17); G.waitMs += forMs(300);
+}
+
+/* ---------- キック命中時の共通リアクション (1490-1560) ---------- */
+function kickHitCommon(){ /* フェーズA: 命中音+ゆらし+待ち (FOR 1000)
+  2段目ポーズ (G3/H3) はこのステップで描かれたばかりで、原作では
+  ゆらし+FOR 1000 の間ずっと見えている。消去・PO/POH リセット・
+  基本ポーズ再描画 (後半) はフェーズBへ分ける (doPhaseB)。 */
+  hitFx(4);
+  G.waitMs += forMs(1000);
+  G.phaseB = "kickHit";
+}
+
+/* ---------- フェーズB (パンチ/キック命中リアクションの後半) ----------
+   フェーズAのステップではポーズの表示を確定し、次のステップでここを
+   先に実行する。このステップでは新規キー入力を読まない (原作でも
+   パンチの周の入力受付は 1170 で終了している。入力は破棄する)。
+   待ち時間の総量は従来と等しい (A側にメイン待ち+内部待ちを持ち、
+   B側は敵フェーズの内部待ちのみ)。 */
+function doPhaseB(){
+  const b = G.phaseB; G.phaseB = null;
+  G.waitMs = 0;
+  G.pendingKey = "";
+  if (b === "punchMe"){
+    eraseChars(19, 9, 21, 17);
+    drawArmMe(12); /* 1600 へ戻り腕ポーズ再描画 */
+    enemyPhase();  /* その周の残り: 1180 → 1190 → 1200 */
+  } else if (b === "punchEn"){
+    eraseChars(19, 9, 21, 12);
+    putPattern(G.BEH === -1 ? "H1" : "H2", 22, 9, 28, 12); /* 1300 */
+    /* 敵パンチの周はここで終了 (→1140 は次ステップ) */
+  } else { /* kickHit (1490 の後半) */
+    eraseChars(19, 9, 21, 17);
+    G.PO = 0; G.POH = 0;
+    putPattern(G.BE === -1 ? "G1" : "G2", 12, 9, 18, 17);
+    putPattern(G.BEH === -1 ? "H1" : "H2", 22, 9, 28, 17);
+    /* リアクションの周はここで終了 (→1140 は次ステップ) */
+  }
+}
+
+/* ---------- 敵フェーズ (1180〜1260/1280) ---------- */
+function enemyPhase(){
+  if (G.PH < 1){ enterLevelEnd(); return; }  /* 1180 */
+  /* 1190: 敵のモーション進行 (分岐したらこの周はここまで) */
+  if (G.POH === 1){ G.POH = 0; return; }                          /* 1470 */
+  if (G.POH === 2){ G.POH = 1; eraseChars(19, 9, 21, 17); drawArmEnFull(); return; } /* 1430→1440 */
+  if (G.POH === 3){                                               /* 1410 2段目 */
+    G.POH = 2; eraseChars(27, 9, 28, 17); putPattern("H3", 16, 9, 26, 17);
+    if (G.PO !== 4){ G.P -= 3; eraseGaugeMe(); kickHitCommon(); } /* 1420→1490 */
+    return;
+  }
+  if (G.POH === 4){ G.POH = 0; eraseChars(29, 9, 30, 17); drawArmEnFull(); return; } /* 1480→1440 */
+  /* 1200: 敵の判断分岐 */
+  if (G.PO === 2) return;                                         /* →1140 */
+  if (G.PO === 3){ if (rnd() < reactThresh(G.L)) enemySwayStart(); return; } /* 1270 対キック反応 */
+  if (G.PO === 4){ if (rnd() < reactThresh(G.L)) enemyKickStart(); return; } /* 1280 対スウェー反応 */
+  /* 1220-1260: 敵AI (PO=0 または PO=1。逐次判定で外れたら次へ) */
+  if (rnd() < aiKickThresh(G.L, G.PO)){ enemyKickStart(); return; }
+  if (rnd() < aiSwayThresh(G.PO)){ enemySwayStart(); return; }
+  if (rnd() < aiArmThresh(G.L, G.BE, G.BEH)){ enemyArmToggle(); return; }
+  if (rnd() < aiPunchThresh(G.L, G.BE, G.BEH, G.PO)){ enemyPunch(); return; }
+  /* 1260: 何もしない */
+}
+
+/* ---------- メインループ1周 (1140〜1260/1280) ----------
+   GOTO の流れをそのまま写す: 1160 の分岐先はすべて 1180 へ合流し
+   (その周は 1170 のキー入力を読まない)、1190 の分岐先はすべて
+   1140 へ戻る (その周は 1200 の敵判断をしない)。 */
+function step(){
+  if (G.state !== "battle") return;
+  G.stepCount++;
+  if (G.phaseB){ doPhaseB(); return; }      /* 前ステップのフェーズBを先に処理 */
+  G.waitMs = mainWaitMs(G.L);              /* 1150 */
+  if (G.P < 1){ enterGameOver(); return; }  /* 1140 */
+  let toEnemyPhase = false;
+  /* 1160: 自分のモーション進行 */
+  if (G.PO === 1){ G.PO = 0; toEnemyPhase = true; }              /* 1580 */
+  else if (G.PO === 2){                                          /* 1740 戻し */
+    G.PO = 1; eraseChars(19, 9, 21, 18); drawArmMe(18); toEnemyPhase = true;
+  } else if (G.PO === 3){                                        /* 1720 2段目 */
+    eraseChars(12, 9, 14, 18); putPattern("G3", 15, 9, 25, 18); G.PO = 2;
+    if (G.POH !== 4){ G.PH -= 3; eraseGaugeEn(); kickHitCommon(); return; } /* 1730→1490 */
+    toEnemyPhase = true;
+  } else if (G.PO === 4){                                        /* 1710 スウェー終了 */
+    G.PO = 0; eraseChars(10, 9, 11, 18); drawArmMe(18); toEnemyPhase = true;
+  }
+  if (!toEnemyPhase){
+    /* 1170: キー入力 (INSTR(" 1XZ2Z",INKEY$) — §13: 末尾の冗長文字は到達不能で動作同一) */
+    const k = G.pendingKey; G.pendingKey = "";
+    if (k === "1") doArmMe();
+    else if (k === "X"){ doPunchMe(); return; } /* フェーズAでこの周は終わり。残りはフェーズBへ */
+    else if (k === "Z"){ G.PO = 3; putPattern("G8", 12, 9, 18, 17); }  /* 1690 */
+    else if (k === "2"){ G.PO = 4; putPattern("G6", 10, 9, 18, 18); }  /* 1700 */
+  }
+  enemyPhase();
+}
+
+/* ---------- 画面遷移 ---------- */
+function startLevel(){ /* 1070-1120 */
+  ensureBuf(); clsBuf();
+  G.P = 10; G.PH = 10; G.PO = 0; G.POH = 0; G.BE = 1; G.BEH = 1; G.pendingKey = ""; G.phaseB = null;
+  fillDots(74, 42, 576, 45, 1);
+  drawSymbol(271, 40, "LEVEL " + G.L, 2, 1, 7, true);
+  drawSymbol(142, 40, G.name, 2, 1, 7, true);
+  drawSymbol(432, 40, enemyName(), 2, 1, 7, true);
+  drawGauge();
+  putPattern("G2", 12, 9, 18, 17);
+  putPattern("H2", 22, 9, 28, 17);
+  G.state = "battle";
+  G.fx.push({ type: "buzzer" }); /* 1120 (FOR 2000 の前後は演出として圧縮) */
+}
+function startGame(name, level){
+  G.name = name;
+  G.L = level || 1;
+  startLevel();
+}
+function enterGameOver(){ /* 1900-1940 */
+  eraseChars(19, 9, 21, 17);
+  putPattern("G7", 12, 9, 18, 17);
+  putPattern("H1", 22, 9, 28, 17); /* BEH によらず H1 (印字どおり) */
+  hitFx(6);
+  fillDots(232, 76, 423, 133, 1);
+  /* 文字の縦倍率は検収指摘で 1→2 に拡大 (スマホで読める大きさに。
+     原作は (2,1)。枠 (232,76)-(423,133) に収まるよう Y を 84/108 に調整) */
+  drawSymbol(254, 84, "Game over", 2, 2, 7, true);
+  drawSymbol(261, 108, "push RET", 2, 2, 7, true);
+  G.state = "over";
+  clearSave();
+}
+function enterLevelEnd(){ /* 1960-2010 (L=5 なら 2020 エンディング) */
+  putPattern("G1", 12, 9, 18, 17); /* BE によらず G1 (印字どおり) */
+  eraseChars(19, 9, 21, 17);
+  putPattern("H7", 22, 9, 28, 17);
+  hitFx(6);
+  if (G.L >= 5){ enterEnding(); return; }
+  const cleared = G.L;
+  fillDots(232, 76, 423, 133, 1);
+  drawSymbol(270, 84, "you are", 2, 1, 7, true);
+  drawSymbol(253, 94, "master of", 2, 1, 7, true);
+  drawSymbol(270, 104, "Level " + cleared, 2, 1, 7, true);
+  drawSymbol(262, 117, "push RET", 2, 1, 7, true);
+  /* 1990/2000 の名前テーブル書き換え (原作どおり・表示影響なし §15-9)
+     N$(L-1)=N$(L) → JS添字では names[L-2]=names[L-1] (L=1 では N$(0) で未使用スロット) */
+  if (cleared >= 2) G.names[cleared - 2] = G.names[cleared - 1];
+  G.names[cleared - 1] = G.name;           /* N$(L)=NA$ */
+  G.L = cleared + 1;
+  G.state = "clear";
+  saveProgress(); /* レベルクリア時点の進行を保存 */
+}
+function enterEnding(){ /* 2020-2080 */
+  fillDots(232, 66, 423, 147, 1);
+  drawSymbol(270, 70, "you are", 2, 1, 7, true);
+  drawSymbol(253, 80, "master of", 2, 1, 7, true);
+  drawSymbol(274, 96, "Fights", 2, 1, 7, true);
+  drawSymbol(274, 106, "Of the", 2, 1, 7, true);
+  drawSymbol(274, 116, "RobotS", 2, 1, 7, true); /* 末尾大文字S (印字どおり) */
+  drawSymbol(262, 134, "push RET", 2, 1, 7, true);
+  G.names[3] = G.names[4]; G.names[4] = G.name;   /* 2060: N$(4)=N$(5):N$(5)=NA$ */
+  G.state = "ending";
+  clearSave();
+  G.fx.push({ type: "endingStart" });
+}
+function pressRet(){
+  if (G.state === "clear") startLevel();
+  else if (G.state === "over") enterTitle();
+  else if (G.state === "ending"){ G.fx.push({ type: "endingStop" }); enterTitle(); }
+}
+
+/* ---------- タイトル (2110-2220) ---------- */
+function enterTitle(){
+  G.state = "title"; G.L = 1; G.pendingKey = ""; G.phaseB = null;
+  ensureBuf(); clsBuf();
+  /* 2140 の LINE(0,0)-(40,25),"■",4,BF はタイトルパレットで色4→黒のため不可視 (原作どおり) */
+  fillDots(70, 70, 570, 134, 1);
+  drawSymbol(112, 86, "F . O . R . S", 4, 1, 2, true); /* 2120/2130 二重描き */
+  drawSymbol(145, 110, "Input Ring name", 2, 1, 2, true);
+  drawTitleName();
+}
+function drawTitleName(){
+  if (G.state !== "title") return;
+  btx.fillStyle = PAL[1];
+  btx.fillRect(410, 106, 100, 14);
+  for (let i = 0; i < 5; i++){
+    const ch = G.nameInput[i] || "_";
+    drawSymbol(417 + i * 16, 110, ch, 2, 1, G.nameInput[i] ? 2 : 3, !!G.nameInput[i]);
+  }
+}
+
+/* ---------- 音 (§12: MML は印字どおり, SOUND は近似) ----------
+iOS Safari対策: AudioContext が running でない間は音符をスケジュールせず、
+pointerdown/click のたびに unlockAudio で resume を再試行する。 */
+let AC = null, soundOn = true, noiseBuf = null;
+function unlockAudio(){
+  if (!soundOn) return;
+  if (!AC){
+    const A = window.AudioContext || window.webkitAudioContext;
+    if (A) AC = new A();
+  }
+  if (AC && AC.state !== "running") AC.resume();
+}
+function audioReady(){ return !!(AC && AC.state === "running" && soundOn); }
+function makeNoise(){
+  if (noiseBuf || !AC) return;
+  noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+function tone(freq, t0, dur, vol, type){
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || "square"; o.frequency.value = freq;
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(vol, t0 + 0.008);
+  g.gain.setValueAtTime(vol, t0 + Math.max(0.008, dur - 0.03));
+  g.gain.linearRampToValueAtTime(0, t0 + dur);
+  o.connect(g); g.connect(AC.destination);
+  o.start(t0); o.stop(t0 + dur + 0.05);
+}
+function noiseHit(freq, dur, vol){
+  makeNoise();
+  const src = AC.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+  const f = AC.createBiquadFilter(); f.type = "bandpass"; f.frequency.value = freq; f.Q.value = 0.8;
+  const g = AC.createGain(), t0 = AC.currentTime;
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  src.connect(f); f.connect(g); g.connect(AC.destination);
+  src.start(t0); src.stop(t0 + dur + 0.05);
+}
+/* 命中音 (1770): ノイズ周期80≒960Hz帯のバースト + 超低音トーン、減衰約0.7秒周期 (§12近似) */
+function playHitSound(){
+  if (!audioReady()) return;
+  noiseHit(960, 0.5, 0.25);
+  tone(55, AC.currentTime, 0.3, 0.2, "sine");
+}
+/* 空振り音 (1850): ノイズ周期18≒4.3kHz、短い減衰 (§12近似) */
+function playWhiffSound(){
+  if (!audioReady()) return;
+  noiseHit(4300, 0.18, 0.12);
+}
+/* ブザー (1120): PLAY"S10M5005B2","S10M5005A+2" B4 と A#4 の同時発音 */
+function playBuzzer(){
+  if (!audioReady()) return;
+  const t0 = AC.currentTime;
+  tone(493.88, t0, 0.9, 0.12); tone(466.16, t0, 0.9, 0.12);
+}
+/* 簡易MMLパーサ (O,L,T,V,R,音名,+/-,#,.,M,S は読むが M/S は近似のため音高に使わない)
+   戻り値: [{midi|null(noise), len}] len は4分音符=1 の長さ */
+const SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function parseMML(str, preset){
+  let oct = preset.oct != null ? preset.oct : 4;
+  let defLen = preset.len || 4, tempo = preset.tempo || 120;
+  const out = [];
+  let i = 0;
+  while (i < str.length){
+    const c = str[i].toUpperCase();
+    if (c === "O"){ oct = parseInt(str[++i], 10); i++; }
+    else if (c === "L"){ defLen = parseInt(str.substr(i + 1), 10); i += 1 + String(defLen).length; }
+    else if (c === "T"){ tempo = parseInt(str.substr(i + 1), 10); i += 1 + String(tempo).length; }
+    else if (c === "V" || c === "S" || c === "M"){
+      let j = i + 1; while (j < str.length && /[0-9]/.test(str[j])) j++;
+      i = j;
+    }
+    else if (c === "R" || SEMI[c] != null){
+      let j = i + 1, acc = 0;
+      if (str[j] === "+" || str[j] === "#"){ acc = 1; j++; }
+      else if (str[j] === "-"){ acc = -1; j++; }
+      let num = "";
+      while (j < str.length && /[0-9]/.test(str[j])){ num += str[j]; j++; }
+      let len = num ? 4 / parseInt(num, 10) : 4 / defLen;
+      if (str[j] === "."){ len *= 1.5; j++; }
+      out.push({ midi: c === "R" ? null : (oct + 1) * 12 + SEMI[c] + acc, len: len });
+      i = j;
+    }
+    else i++;
+  }
+  return { notes: out, tempo: tempo };
+}
+function playMMLVoice(str, preset, noise){
+  const p = parseMML(str, preset);
+  const spb = 60 / p.tempo; /* 4分音符の秒数 */
+  let t = AC.currentTime + 0.03, total = 0;
+  for (const n of p.notes){
+    const dur = n.len * spb;
+    if (n.midi != null){
+      if (noise) noiseHit(800, Math.min(dur, 0.09), 0.15);
+      else tone(440 * Math.pow(2, (n.midi - 69) / 12), t, dur * 0.92, preset.vol || 0.1);
+    }
+    t += dur; total += dur;
+  }
+  return total;
+}
+/* タイトル/エンディング共通ジングル (2170-2180, 第3声のみ T80設定済み) */
+function playJingle(){
+  if (!audioReady()) return;
+  playMMLVoice("L64DDDDDDM5000DM1200DDDDDDDM5000DD8.M1200", { tempo: 80, oct: 4, vol: 0.08 });
+}
+/* エンディング曲 (2060 のパラメータ + 2310-2330 の P1$/P2$/P3$ 実文字列) */
+const P1S = "R8DR16R8R8DR16R8R8R8DR16R8R8D";
+const P2S = "O2ECO1AO2ECO1AO2ECO1AO2ECO1AO2" + "ECO1AO2EFCO1AO2FCO1AO2FCO1AO2FCO1AO2F";
+const P3S = "M100DDDM10" + "00DM100DDDDDDDDDM1000DM100DDDDDDDDDM1000DM100DDDDDDDDDM1000DM100DDD";
+let endingTimer = null;
+function playEndingOnce(){
+  if (!audioReady() || G.state !== "ending") return 0;
+  const d1 = playMMLVoice(P1S, { tempo: 150, oct: 7, len: 16, vol: 0.07 });
+  const d2 = playMMLVoice(P2S, { tempo: 150, oct: 4, len: 16, vol: 0.11 });
+  const d3 = playMMLVoice(P3S, { tempo: 150, oct: 4, len: 16, vol: 0.1 }, true);
+  return Math.max(d1, d2, d3);
+}
+function startEndingMusic(){
+  stopEndingMusic();
+  const loop = () => {
+    if (G.state !== "ending") return;
+    const dur = playEndingOnce();
+    endingTimer = setTimeout(loop, Math.max(300, dur * 1000));
+  };
+  loop();
+}
+function stopEndingMusic(){
+  if (endingTimer){ clearTimeout(endingTimer); endingTimer = null; }
+}
+
+/* ---------- ゆらし (§11 の等価効果) ----------
+命中時に画面全体を縦に2位置 (差 = 原作 ±4行 = 表示で ±8px) 交互へ動かす。
+FOR 100 相当の短い間隔で G 回往復し、最後は定位置に戻る。 */
+let shakePhases = 0, shakeUntil = 0;
+function startShake(g){
+  shakePhases = g * 2;
+  shakeUntil = performance.now() + shakePhases * 20;
+}
+function shakeDy(now){
+  if (!shakePhases) return 0;
+  if (now >= shakeUntil){ shakePhases = 0; return 0; }
+  const idx = Math.floor((shakeUntil - now) / 20);
+  return idx % 2 === 0 ? -8 : 8;
+}
+
+/* ---------- fx 処理 ---------- */
+function drainFx(){
+  for (const fx of G.fx){
+    if (fx.type === "hit"){ playHitSound(); startShake(fx.g); }
+    else if (fx.type === "whiff") playWhiffSound();
+    else if (fx.type === "buzzer") playBuzzer();
+    else if (fx.type === "endingStart") startEndingMusic();
+    else if (fx.type === "endingStop") stopEndingMusic();
+  }
+  G.fx.length = 0;
+}
+
+/* ---------- 表示 (論理 640×560) ---------- */
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+ctx.setTransform(2, 0, 0, 2, 0, 0);
+function render(){
+  ensureBuf();
+  ctx.fillStyle = "#000000"; ctx.fillRect(0, 0, 640, 560);
+  ctx.drawImage(buf, 0, shakeDy(performance.now()), 640, 400);
+  /* 下部パネル */
+  ctx.fillStyle = "#0a0a18"; ctx.fillRect(0, 400, 640, 160);
+  ctx.fillStyle = "#e8e8f0";
+  ctx.textBaseline = "top";
+  ctx.font = "bold 20px sans-serif";
+  if (G.state === "title"){
+    ctx.fillText("F.O.R.S — リングネームを5文字入れて「対戦開始」", 16, 416);
+    ctx.font = "15px sans-serif";
+    ctx.fillText("操作: [1]腕上下 [X]パンチ [Z]キック [2]スウェー / ボタンでも操作できます", 16, 452);
+    ctx.fillText(G.save ? ("セーブあり: " + G.save.name + " / LEVEL " + G.save.nextLevel + " から「つづきから」")
+                        : "セーブはありません（レベルクリアで自動保存）", 16, 480);
+    ctx.fillText("パンチは腕の高さが敵とズレたときだけ命中。キックはスウェーでのみ回避可能。", 16, 508);
+  } else {
+    ctx.fillText("LEVEL " + G.L + "　" + G.name + "  vs  " + enemyName(), 16, 416);
+    ctx.font = "17px sans-serif";
+    ctx.fillText("パワー　自分 " + Math.max(0, G.P) + " / 敵 " + Math.max(0, G.PH), 16, 452);
+    ctx.font = "15px sans-serif";
+    const msg = G.state === "battle" ? "対戦中（対戦途中のセーブはありません）"
+      : G.state === "clear" ? "レベルクリア! RET [Enter] で次のレベルへ（進行を保存しました）"
+      : G.state === "over" ? "ゲームオーバー… RET [Enter] でタイトルへ"
+      : "エンディング! RET [Enter] でタイトルへ";
+    ctx.fillText(msg, 16, 484);
+    ctx.fillText("PO=" + G.PO + " POH=" + G.POH + " 腕 自分" + (G.BE === -1 ? "上" : "下") + " / 敵" + (G.BEH === -1 ? "上" : "下"), 16, 512);
+  }
+  const tp = document.getElementById("titlePanel");
+  if (tp) tp.style.display = G.state === "title" ? "flex" : "none";
+  const cb = document.getElementById("continueBtn");
+  if (cb) cb.style.display = G.save ? "" : "none";
+}
+
+/* ---------- 入力 ---------- */
+function queueKey(k){ if (G.state === "battle") G.pendingKey = k; }
+document.addEventListener("keydown", (e) => {
+  const tag = (document.activeElement && document.activeElement.id) || "";
+  if (e.key === "Enter"){
+    if (tag === "nameInput"){ tryStartFromInput(); return; }
+    pressRet(); render(); return;
+  }
+  if (tag === "nameInput") return;
+  const k = e.key.toUpperCase();
+  if (k === "1" || k === "2" || k === "X" || k === "Z") queueKey(k);
+});
+function bindBtn(id, fn){
+  const el = document.getElementById(id);
+  el.addEventListener("pointerdown", (e) => { e.preventDefault(); unlockAudio(); fn(); });
+  el.addEventListener("click", () => { unlockAudio(); });
+}
+bindBtn("btnArm", () => queueKey("1"));
+bindBtn("btnPunch", () => queueKey("X"));
+bindBtn("btnKick", () => queueKey("Z"));
+bindBtn("btnSway", () => queueKey("2"));
+bindBtn("btnRet", () => { pressRet(); render(); });
+document.getElementById("seBtn").addEventListener("click", function(){
+  soundOn = !soundOn;
+  this.textContent = "音: " + (soundOn ? "ON" : "OFF");
+  if (soundOn){ unlockAudio(); if (G.state === "ending") startEndingMusic(); }
+  else stopEndingMusic();
+});
+/* 拡張モードのトグルと速度セレクタ (OFF時はセレクタ非表示・倍率×1固定) */
+const SPEED_LABELS = { "1": "原作速さ ×1", "1.8": "ゆっくり ×1.8", "3": "かなりゆっくり ×3" };
+function refreshExtUI(){
+  const eb = document.getElementById("extBtn");
+  if (eb) eb.textContent = "拡張: " + (EXT.on ? "ON" : "OFF");
+  const sb = document.getElementById("speedBtn");
+  if (sb){
+    sb.style.display = EXT.on ? "" : "none";
+    sb.textContent = "速度: " + SPEED_LABELS[String(EXT.speed)];
+  }
+}
+document.getElementById("extBtn").addEventListener("click", function(){
+  EXT.on = !EXT.on;
+  saveExt();
+  refreshExtUI();
+  refreshRobotZone(); /* 切替えた瞬間に現在のポーズを新しい描画方式で描き直す */
+  render();
+});
+document.getElementById("speedBtn").addEventListener("click", function(){
+  const i = SPEEDS.indexOf(EXT.speed);
+  EXT.speed = SPEEDS[(i + 1) % SPEEDS.length];
+  saveExt();
+  refreshExtUI();
+});
+refreshExtUI();
+const nameInput = document.getElementById("nameInput");
+nameInput.addEventListener("input", () => {
+  G.nameInput = nameInput.value.slice(0, 5);
+  if (nameInput.value !== G.nameInput) nameInput.value = G.nameInput;
+  if (G.state === "title"){ drawTitleName(); render(); }
+});
+function tryStartFromInput(){
+  unlockAudio();
+  if (G.nameInput.length !== 5) return; /* 原作は5文字ちょうど (開始前の編集は可) */
+  startGame(G.nameInput, 1);
+  render();
+}
+document.getElementById("startBtn").addEventListener("click", tryStartFromInput);
+document.getElementById("continueBtn").addEventListener("click", () => {
+  unlockAudio();
+  if (!G.save) return;
+  G.nameInput = G.save.name;
+  startGame(G.save.name, G.save.nextLevel);
+  render();
+});
+document.addEventListener("pointerdown", unlockAudio);
+document.addEventListener("click", unlockAudio);
+
+/* ---------- メインループ (UI) ----------
+対戦中は step() を「その周の waitMs (最低30ms)」間隔で進める。
+タイトルではアイドルカウンタ相当として約8秒ごとにジングルを鳴らす
+(2160 の X が90に達したら 2170-2180、の時間換算は実装側の目安)。 */
+let nextStepAt = 0, lastJingleAt = 0;
+function loop(now){
+  if (G.state === "battle" && now >= nextStepAt){
+    step();
+    drainFx();
+    nextStepAt = now + Math.max(30, G.waitMs);
+  }
+  if (G.state === "title" && now - lastJingleAt > 8000){
+    lastJingleAt = now;
+    if (audioReady()) playJingle();
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+enterTitle();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
